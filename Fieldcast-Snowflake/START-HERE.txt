@@ -1,0 +1,127 @@
+# Fieldcast with Snowflake: Mac Setup
+
+These steps explain how to run Fieldcast on your Mac and load the 2025 player stats from Snowflake.
+
+## Start the App
+
+1. Copy the **Snowflake JDBC JAR** that worked in your Java test into this project's `lib` folder. Keep the other JAR files there too.
+
+2. In VS Code, go to **File → Open Folder** and open `Fieldcast-Snowflake`. Then choose **Terminal → New Terminal**.
+
+3. Run:
+
+   ```bash
+   sh start-snowflake.sh
+   ```
+
+4. Enter the same Snowflake account/server URL, username, and login details you used for your successful test. Your password and verification code won't appear while you type. If you use push notifications, press **Return** at the code prompt and approve the notification.
+
+5. Wait for a message like:
+
+   ```text
+   Loaded ... player-game rows for 2025 from Snowflake.
+   ```
+
+   Open the local URL shown below it. Keep the terminal open while using the app.
+
+## Check That the Data Loaded
+
+Under **Forecasts**, select:
+
+- **Season:** 2025
+- **Position:** Quarterback
+- **Player:** Aaron Rodgers
+- **Stat:** Passing yards
+- **Range:** Full season
+
+Expand **Weekly game log**. Week 1 should show **244 yards**, and Week 2 should show **203 yards**, matching the earlier terminal test.
+
+## Where the Data Comes From
+
+When the app starts, it loads data from:
+
+```text
+NFLDATAWEEK.PUBLIC.NFLTABLEWEEK
+```
+
+All 2025 player selections use that data. If you update the Snowflake table, stop the app with **Control + C** and run it again to load the changes:
+
+```bash
+sh start-snowflake.sh
+```
+
+The 2024 season uses the CSV included with the project.
+
+## Settings and Other Ways to Run
+
+The default Snowflake settings are:
+
+- **Role:** `SAMIR_ACCESS`
+- **Warehouse:** `COMPUTE_WH`
+
+If your team uses different settings, set `SNOWFLAKE_ROLE` and `SNOWFLAKE_WAREHOUSE` in the terminal before starting the app.
+
+If port 8080 is already being used, try:
+
+```bash
+PORT=8081 sh start-snowflake.sh
+```
+
+Open the address printed in the terminal.
+
+To use both included seasons offline, run this from the `Fieldcast-Snowflake` folder:
+
+```bash
+java -jar Fieldcast.jar
+```
+
+## Working with the Java Code
+
+The website is already built and runs from `Fieldcast.jar`.
+
+The file `source-update.patch` contains Java and startup-script changes for the Fieldcast source project. You can open it in VS Code to see the SQL query in `SnowflakeHistory.java` and how `PlayerHistory.java` adds the results to the game log.
+
+To apply those changes to a matching copy of the source project, copy `source-update.patch` into the repository's main folder—the one containing `java-backend`.
+
+Run these commands from that folder. Start with the check:
+
+```bash
+git apply --check source-update.patch
+```
+
+If the check passes, run:
+
+```bash
+git apply source-update.patch
+cd java-backend
+sh build.sh
+```
+
+If the check fails, keep using the included prebuilt app and review the file differences in VS Code.
+
+## Editable Source Included So Far
+
+The `src` folder contains unchanged copies of these files from `CIS360-Project-main/java-backend/src`:
+
+- `DefaultStats.java`
+- `Forecasting.java`
+- `Main.java`
+- `StatsScraping.java`
+
+These files belong to the original terminal forecasting program and use the included 2025 CSV. The website's full Java server source still needs to be restored or recreated.
+
+To compile these source files, run this from `Fieldcast-Snowflake`:
+
+```bash
+sh build-source.sh
+```
+
+The compiled files go into `build/classes`. This command does **not** rebuild or replace `Fieldcast.jar`.
+
+To keep using the Snowflake website, run:
+
+```bash
+sh start-snowflake.sh
+```
+
+The `backups` folder also contains a verified ZIP of the project from before this source setup.
