@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fieldcast · NFL Player Forecasts</title><link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header class="mast"><div class="rail"><a class="brand" href="#forecasts"><img src="/mark.svg" alt="" width="32" height="32">Fieldcast</a>
+<nav aria-label="Workspace"><a href="#forecasts" id="nav-forecasts">Forecasts</a><a href="#compare" id="nav-compare">Compare</a><a href="#picks" id="nav-picks">Pick room</a></nav>
+<div class="mast-end">NFL <span>/</span> CIS360</div></div></header>
+<main><div class="title-row"><div><div class="eyebrow" id="context">REGULAR SEASON</div><h1 id="title">Player forecasts</h1></div>
+<label class="season-label">Season<select id="season" aria-label="Season"></select></label></div>
+<section class="controls" aria-label="Player selection">
+<label>Position<select id="position"><option value="QB">Quarterback</option><option value="RB">Running back</option><option value="WR">Wide receiver</option></select></label>
+<label>Player<select id="player"></select></label><label>Statistic<select id="stat"></select></label>
+<label id="through-box">Data through<select id="through"></select></label>
+<label id="peer-box" hidden>Compare with<select id="peer"></select></label>
+</section>
+<div id="notice" role="status" aria-live="polite"></div><div id="view" aria-busy="true"></div>
+<noscript>Enable JavaScript to select players and submit picks.</noscript>
+<footer><span>Fieldcast</span><span>Regular-season data · <a href="https://github.com/nflverse/nflverse-data/releases/tag/stats_player">nflverse</a> / CIS360</span></footer></main></body></html>

@@ -1,0 +1,236 @@
+diff --git a/java-backend/README.md b/java-backend/README.md
+index 906c3b2..d779f39 100644
+--- a/java-backend/README.md
++++ b/java-backend/README.md
+@@ -14,6 +14,15 @@ java -jar Fieldcast.jar
+ 
+ The ZIP includes the compiled app. From a source checkout, build it once with a JDK 17+ using `sh build.sh`. If port 8080 is in use on your Mac, run `PORT=8081 java -jar Fieldcast.jar` and open the new address. The prebuilt JAR also runs from a Windows terminal.
+ 
++## Run with your team's Snowflake data on a Mac
++
++1. Copy the Snowflake JDBC driver JAR used by your successful Java test into this app's `lib` folder. Keep the other JARs there.
++2. Open this app folder in VS Code. From **Terminal → New Terminal**, run `sh start-snowflake.sh`. If building from source, first run `sh build.sh`.
++3. Enter the same Account/Server URL, username, password and MFA code you used for the test. Fields for the password and code stay blank as you type. For push authentication, press Return at the code prompt and approve the sign-in. Defaults are role `SAMIR_ACCESS` and warehouse `COMPUTE_WH`. Another teammate can set `SNOWFLAKE_ROLE` and `SNOWFLAKE_WAREHOUSE` for their account.
++4. Wait for `Loaded … player-game rows for 2025 from Snowflake`. Open the local address printed in the terminal. In **Forecasts**, choose **2025 → QB → Aaron Rodgers → Passing yards** and expand **Weekly game log**. The test data shows 244 yards for Week 1 and 203 for Week 2.
++
++The server runs one read-only query against `NFLDATAWEEK.PUBLIC.NFLTABLEWEEK` at startup and keeps those 2025 regular-season rows in memory. Restart the app to pick up table changes. The 2024 season comes from the included CSV. Starting with `java -jar Fieldcast.jar` runs both seasons from the included CSVs.
++
+ ## Try the three workflows
+ 
+ | Screen | Class demonstration |
+@@ -38,13 +47,14 @@ The regular-season snapshots cover 2024 and 2025. The forecast uses only recorde
+ | --- | --- |
+ | `web/` | Browser screens, charts, forms and interaction |
+ | `src/FieldcastServer.java` | Serves the pages and HTTP routes, validates requests and identifies the browser |
+-| `src/PlayerHistory.java` | Loads weekly CSVs once, groups records by season and player ID, and sorts games chronologically |
++| `src/PlayerHistory.java` | Groups weekly records from CSV or Snowflake by season and player ID and sorts games chronologically |
++| `src/SnowflakeHistory.java` | Signs in at startup and reads the 2025 weekly player stats from the team's Snowflake table |
+ | `src/PredictionService.java` | Applies a week cutoff, runs forecasts and historical tests, and creates practice challenges |
+ | `src/Forecasting.java` | Original Java forecasting mathematics |
+ | `src/PickStore.java` | Locks the first choice, stores it atomically, and derives the score from distinct saved picks |
+ | `src/Main.java` | Original terminal program for the 17th-game exercise |
+ 
+-The key interactions are selecting an observation cutoff before forecasting, revealing a historical result only after a pick is saved, and preserving the same result on a repeated request. Forecasts, tests and scoring run on the server. The website uses the two CSVs directly. The original Snowflake dashboard can remain a separate component of the team project.
++Forecasts, tests and scoring run on the server and use the same weekly history as the website's game log. Users can select an observation cutoff before forecasting, reveal a historical result after saving a pick, and revisit that pick without changing its score.
+ 
+ ## Rebuild and verify
+ 
+diff --git a/java-backend/src/FieldcastServer.java b/java-backend/src/FieldcastServer.java
+index e434dce..4c7b271 100644
+--- a/java-backend/src/FieldcastServer.java
++++ b/java-backend/src/FieldcastServer.java
+@@ -18,16 +18,20 @@ public final class FieldcastServer {
+     private final PlayerHistory data;
+     private final PickStore picks;
+ 
+-    private FieldcastServer(Path base) throws IOException {
++    private FieldcastServer(Path base, PlayerHistory data) throws IOException {
+         web = base.resolve("web");
+-        data = new PlayerHistory(base.resolve("data"));
++        this.data = data;
+         picks = new PickStore(Path.of(System.getenv().getOrDefault("PICK_DIR", base.resolve("saved-picks").toString())));
+     }
+ 
+     public static void main(String[] args) throws Exception {
++        boolean snowflake = Arrays.equals(args, new String[] {"--snowflake"});
++        if (args.length > 0 && !snowflake) throw new IllegalArgumentException("Usage: FieldcastServer [--snowflake]");
+         Path launch = Path.of(FieldcastServer.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+         Path base = Files.isRegularFile(launch) ? launch.getParent() : Path.of("").toAbsolutePath();
+-        var app = new FieldcastServer(base);
++        Path directory = base.resolve("data");
++        var data = snowflake ? SnowflakeHistory.load(directory) : new PlayerHistory(directory);
++        var app = new FieldcastServer(base, data);
+         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
+         String host = System.getenv().getOrDefault("HOST", "127.0.0.1");
+         var server = HttpServer.create(new InetSocketAddress(host, port), 64);
+diff --git a/java-backend/src/PlayerHistory.java b/java-backend/src/PlayerHistory.java
+index 3956d66..278d308 100644
+--- a/java-backend/src/PlayerHistory.java
++++ b/java-backend/src/PlayerHistory.java
+@@ -3,6 +3,8 @@ import com.opencsv.exceptions.CsvValidationException;
+ import java.io.IOException;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
++import java.sql.ResultSet;
++import java.sql.SQLException;
+ import java.util.*;
+ import java.util.stream.Collectors;
+ 
+@@ -34,15 +36,51 @@ public final class PlayerHistory {
+ 
+     public PlayerHistory(Path directory) throws IOException {
+         var players = new HashMap<PlayerKey, LoadingPlayer>();
+-        // Keep the original course dataset intact. The companion 2024 file is a compact extract.
+         for (String file : List.of("weekly_offense_2024.csv", "stats_player_week_2025.csv")) {
+             load(directory.resolve(file), players);
+         }
++        index(players);
++    }
++
++    PlayerHistory(Path directory, ResultSet weekly2025) throws IOException, SQLException {
++        var players = new HashMap<PlayerKey, LoadingPlayer>();
++        int records = 0;
++        while (weekly2025.next()) {
++            var key = new PlayerKey(weekly2025.getInt("SEASON"), weekly2025.getString("PLAYER_ID"));
++            String pos = weekly2025.getString("POSITION");
++            int week = weekly2025.getInt("WEEK");
++            var stats = new HashMap<String, Integer>();
++            for (String stat : statistics(pos)) {
++                int value = weekly2025.getInt(stat.toUpperCase(Locale.ROOT));
++                if (weekly2025.wasNull()) throw new IOException("Missing " + stat + " for " + key + " in week " + week);
++                stats.put(stat, value);
++            }
++            var game = new Game(week, weekly2025.getString("TEAM"), weekly2025.getString("OPPONENT_TEAM"),
++                                Map.copyOf(stats));
++            addGame(players, key, weekly2025.getString("PLAYER_DISPLAY_NAME"), pos, game);
++            records++;
++        }
++        if (records == 0) throw new IOException("Snowflake returned no 2025 regular-season QB, RB or WR games.");
++        load(directory.resolve("weekly_offense_2024.csv"), players);
++        index(players);
++        System.out.println("Loaded " + records + " player-game rows for 2025 from Snowflake.");
++    }
++
++    private void index(Map<PlayerKey, LoadingPlayer> players) {
+         players.forEach((key, row) -> seasons.computeIfAbsent(key.season(), s -> new HashMap<>())
+                 .put(key.id(), new Player(key.season(), key.id(), row.name(), row.position(),
+                                           List.copyOf(row.games().values()))));
+     }
+ 
++    private static void addGame(Map<PlayerKey, LoadingPlayer> players, PlayerKey key, String name,
++                                String position, Game game) throws IOException {
++        var player = players.computeIfAbsent(key, k -> new LoadingPlayer(name, position, new TreeMap<>()));
++        if (!player.position().equals(position)) throw new IOException("Position changed within season for " + name);
++        if (player.games().putIfAbsent(game.week(), game) != null) {
++            throw new IOException("Duplicate game for " + key + " week " + game.week());
++        }
++    }
++
+     private static void load(Path file, Map<PlayerKey, LoadingPlayer> players) throws IOException {
+         try (var csv = new CSVReader(Files.newBufferedReader(file))) {
+             String[] header = csv.readNext();
+@@ -62,15 +100,11 @@ public final class PlayerHistory {
+                         !Set.of("QB", "RB", "WR").contains(pos)) continue;
+                 var key = new PlayerKey(Integer.parseInt(row[columns.get("season")]), row[columns.get("player_id")]);
+                 String name = row[columns.get("player_display_name")];
+-                var player = players.computeIfAbsent(key, k -> new LoadingPlayer(name, pos, new TreeMap<>()));
+-                if (!player.position().equals(pos)) throw new IOException("Position changed within season for " + name);
+                 int week = Integer.parseInt(row[columns.get("week")]);
+                 var stats = new HashMap<String, Integer>();
+                 for (String stat : statistics(pos)) stats.put(stat, Integer.parseInt(row[columns.get(stat)]));
+                 var game = new Game(week, row[columns.get("team")], row[columns.get("opponent_team")], Map.copyOf(stats));
+-                if (player.games().putIfAbsent(week, game) != null) {
+-                    throw new IOException("Duplicate game for " + key + " week " + week);
+-                }
++                addGame(players, key, name, pos, game);
+             }
+         } catch (CsvValidationException | NumberFormatException e) {
+             throw new IOException("Invalid weekly data in " + file + ": " + e.getMessage(), e);
+diff --git a/java-backend/src/SnowflakeHistory.java b/java-backend/src/SnowflakeHistory.java
+new file mode 100644
+index 0000000..1ee96c7
+--- /dev/null
++++ b/java-backend/src/SnowflakeHistory.java
+@@ -0,0 +1,72 @@
++import java.io.Console;
++import java.io.IOException;
++import java.net.URI;
++import java.nio.file.Path;
++import java.sql.DriverManager;
++import java.sql.SQLException;
++import java.util.Arrays;
++import java.util.Locale;
++import java.util.Properties;
++
++/** Loads the team's weekly table once when the server starts. */
++final class SnowflakeHistory {
++    static final String QUERY = """
++            SELECT season, player_id, player_display_name, position, week, team, opponent_team,
++                   passing_yards, passing_tds, passing_interceptions, attempts, completions,
++                   rushing_yards, carries, rushing_tds, receptions, receiving_yards,
++                   targets, receiving_tds, receiving_first_downs
++              FROM NFLDATAWEEK.PUBLIC.NFLTABLEWEEK
++             WHERE season = 2025 AND season_type = 'REG' AND position IN ('QB', 'RB', 'WR')
++             ORDER BY player_id, week
++            """;
++
++    static PlayerHistory load(Path directory) throws IOException, SQLException {
++        Console console = System.console();
++        if (console == null) throw new IOException("Start Fieldcast from a terminal to enter your Snowflake login.");
++        String address = console.readLine("Snowflake Account/Server URL (same as your Java test): ");
++        if (address == null || address.isBlank()) throw new IOException("Enter your Snowflake Account/Server URL.");
++        address = address.trim();
++        URI account = URI.create(address.contains("://") ? address : "https://" + address);
++        String host = account.getHost();
++        if (host == null || !host.toLowerCase(Locale.ROOT).endsWith(".snowflakecomputing.com")
++                || !"https".equalsIgnoreCase(account.getScheme())) {
++            throw new IOException("Use the Account/Server URL ending in .snowflakecomputing.com from your working Java test.");
++        }
++        String url = "jdbc:snowflake://" + host + "/";
++        try {
++            DriverManager.getDriver(url);
++        } catch (SQLException e) {
++            throw new IOException("Copy the Snowflake JDBC driver JAR from your working test into lib, then restart Fieldcast.", e);
++        }
++
++        Properties props = new Properties();
++        try {
++            String user = console.readLine("Snowflake username: ");
++            if (user == null || user.isBlank()) throw new IOException("Enter your Snowflake username.");
++            props.setProperty("user", user.trim());
++            readSecret(console, props, "password", "Snowflake password: ");
++            readSecret(console, props, "passcode", "Authenticator code (press Return for push or no code): ");
++            props.setProperty("warehouse", System.getenv().getOrDefault("SNOWFLAKE_WAREHOUSE", "COMPUTE_WH"));
++            props.setProperty("role", System.getenv().getOrDefault("SNOWFLAKE_ROLE", "SAMIR_ACCESS"));
++            props.setProperty("JDBC_QUERY_RESULT_FORMAT", "JSON");
++            System.out.println("Reading 2025 games from NFLDATAWEEK.PUBLIC.NFLTABLEWEEK ...");
++            try (var connection = DriverManager.getConnection(url, props);
++                 var statement = connection.createStatement();
++                 var rows = statement.executeQuery(QUERY)) {
++                return new PlayerHistory(directory, rows);
++            }
++        } finally {
++            props.clear();
++        }
++    }
++
++    private static void readSecret(Console console, Properties props, String key, String prompt) throws IOException {
++        char[] value = console.readPassword("%s", prompt);
++        if (value == null) throw new IOException("Login canceled.");
++        try {
++            if (value.length > 0) props.setProperty(key, new String(value));
++        } finally {
++            Arrays.fill(value, '\0');
++        }
++    }
++}
+diff --git a/java-backend/start-snowflake.sh b/java-backend/start-snowflake.sh
+new file mode 100644
+index 0000000..556d741
+--- /dev/null
++++ b/java-backend/start-snowflake.sh
+@@ -0,0 +1,4 @@
++#!/usr/bin/env sh
++set -eu
++cd "$(dirname "$0")"
++exec java -cp 'Fieldcast.jar:lib/*' FieldcastServer --snowflake
