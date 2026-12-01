@@ -5,6 +5,9 @@
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+
 import com.opencsv.CSVReader;
 import com.opencsv.CSVReaderBuilder;
 import java.io.File;
@@ -94,6 +97,25 @@ public class StatsScraping {
             }
             i = 0;
         return listForForecasting;
+    }
+
+    // This method takes a player position and returns a list of player names in alphabetical order
+    //  for the website's dropdown list
+    public static List<String> playerNamesByPosition(String position) throws FileNotFoundException {
+        List<String[]> rows = createFullPlayerList();
+        int nameCol = findHeaderIndex("player_display_name");
+        int positionCol = findHeaderIndex("position_group");
+        int seasonTypeCol = findHeaderIndex("season_type");
+
+        Set<String> names = new TreeSet<>();
+        for (int i = 1; i < rows.size(); i++) {
+            String[] row = rows.get(i);
+            if (row[positionCol].equals(position) && !row[seasonTypeCol].equals("POST")) {
+                names.add(row[nameCol]);
+            }
+        }
+
+        return new ArrayList<>(names);
     }
     public static void main(String[] args) throws FileNotFoundException {
     }
