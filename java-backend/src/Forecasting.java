@@ -1,6 +1,8 @@
 //Initially written by Sawyer Jacobson, and then overhauled by ChatGPT.
 
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Predicts one held-out final game for each statistic. */
 public class Forecasting {
@@ -10,11 +12,21 @@ public class Forecasting {
         float predict(float[] history);
     }
 
+    public record MethodForecast(String method, float predicted, float absoluteError) {}
+    public record StatForecast(
+        String stat,
+        float actual,
+        List<MethodForecast> forecasts,
+        String bestMethod,
+        String worstMethod,
+        float bestError,
+        float worstError) {}
+    
     /**
      * games[0..15] are historical observations; games[16] is the actual
      * result of the 17th game played. No prediction method sees games[16].
      */
-    public static void allForecasts(float[] games, String statistic) {
+    public static StatForecast forecastStat(float[] games, String statistic) {
         if (games == null || games.length != 17) {
             throw new IllegalArgumentException(
                     "Expected exactly 17 games played: 16 historical results and 1 actual result.");
@@ -42,11 +54,14 @@ public class Forecasting {
         float bestError = Float.POSITIVE_INFINITY;
         float worstError = Float.NEGATIVE_INFINITY;
 
-        System.out.println("\nNext-game forecasts for " + statistic + ":");
+        List<MethodForecast> forecastList = new ArrayList<>();
+
         for (int i = 0; i < methods.length; i++) {
             float predicted = methods[i].predict(history);
-            float absoluteError = Math.abs(actual - predicted);
-            System.out.println(names[i] + ": " + predicted);
+            float absoluteError = absoluteError(actual, predicted);
+
+            MethodForecast prediction = new MethodForecast(names[i], predicted, absoluteError);
+            forecastList.add(prediction);
 
             if (absoluteError < bestError) {
                 bestError = absoluteError;
@@ -57,9 +72,27 @@ public class Forecasting {
                 worstName = names[i];
             }
         }
-        System.out.println("Actual result (17th game played): " + actual);
-        System.out.println("Best forecast: " + bestName + " (absolute error: " + bestError + ")");
-        System.out.println("Worst forecast: " + worstName + " (absolute error: " + worstError + ")");
+        
+        return new StatForecast(statistic, actual, List.copyOf(forecastList), bestName, worstName, bestError, worstError);
+    }
+
+    public static void printForecast(StatForecast forecast) {
+        System.out.println("\nNext-game forecasts for " + forecast.stat() + ":");
+        List<MethodForecast> forecastList = forecast.forecasts();
+
+        for (MethodForecast method : forecastList) {
+            System.out.println(method.method() + ": " + method.predicted());
+        }
+
+        System.out.println("Actual result (17th game played): " + forecast.actual());
+        System.out.println("Best forecast: " + forecast.bestMethod() + " (absolute error: " + forecast.bestError() + ")");
+        System.out.println("Worst forecast: " + forecast.worstMethod() + " (absolute error: " + forecast.worstError() + ")");
+
+    }
+
+    public static void allForecasts(float[] games, String statistic) {
+        StatForecast result = forecastStat(games, statistic);
+        printForecast(result);
     }
 
     private static void requireGames(float[] games, int minGames) {
